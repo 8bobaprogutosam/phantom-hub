@@ -1,7 +1,7 @@
--- Phantom Hub | Mega Mansion Tycoon | v3.0.0
--- Starfield UI | animated hub | numeric inputs | WASD fly (F gated)
--- Teleport to player OR their house | car speed fixed (MaxSpeed+Torque)
--- Executor: Luau executor with firetouchinterest / fireclickdetector / setclipboard / game:HttpGet
+-- Phantom Hub | Mega Mansion Tycoon | v3.1.0
+-- Starfield UI | tabbed hub | numeric inputs | WASD fly (F gated)
+-- Teleport to player OR house | car speed fixed | physical anti-AFK | close to deattach
+-- Executor: Luau executor with firetouchinterest / fireclickdetector / setclipboard / HttpGet
 
 local Players = game:GetService("Players")
 local Workspace = game:GetService("Workspace")
@@ -18,14 +18,13 @@ local player = Players.LocalPlayer
 
 local PHANTOM_INFO = {
     name = "Phantom Hub",
-    version = "v3.0.0",
+    version = "v3.1.0",
     developer = "8ock",
     discord_user = "8ock",
     discord_invite = "dsc.gg/phantomhub",
 }
 
 local config = {
-    -- farm
     auto_collect = false,
     auto_buy = false,
     auto_presents = false,
@@ -34,7 +33,6 @@ local config = {
     collect_interval = 0.4,
     buy_interval = 2.5,
     presents_interval = 2.0,
-    -- player
     walk_speed_enabled = false,
     walk_speed = 16,
     jump_power_enabled = false,
@@ -42,38 +40,41 @@ local config = {
     anti_void = false,
     noclip = false,
     infinite_jump = false,
-    -- visuals
     esp_players = false,
     esp_vehicles = false,
     fullbright = false,
     low_graphics = false,
-    -- movement
     fly_enabled = false,
     fly_speed = 50,
     fly_keybind = false,
     car_speed_enabled = false,
     car_speed = 150,
-    -- misc
     anti_afk = false,
     notifications = true,
-    -- teleport
     selected_tycoon = nil,
 }
 
 getgenv().PhantomHub = config
 getgenv().PhantomHubInfo = PHANTOM_INFO
 
+-- lifecycle ----------------------------------------------------------------
+
+local running = true
+local conns = {}
+local function track(c)
+    table.insert(conns, c)
+    return c
+end
+
 -- palette -------------------------------------------------------------------
 
 local pal = {
     bg = Color3.fromRGB(10, 10, 16),
-    panel = Color3.fromRGB(17, 17, 26),
     card = Color3.fromRGB(23, 23, 35),
     card_hover = Color3.fromRGB(32, 32, 50),
     sidebar = Color3.fromRGB(13, 13, 21),
     accent = Color3.fromRGB(139, 92, 246),
     accent_light = Color3.fromRGB(184, 148, 255),
-    accent_deep = Color3.fromRGB(88, 60, 180),
     text = Color3.fromRGB(240, 240, 250),
     muted = Color3.fromRGB(142, 142, 168),
     border = Color3.fromRGB(38, 38, 56),
@@ -83,6 +84,7 @@ local pal = {
     blue = Color3.fromRGB(74, 122, 220),
     hover_light = Color3.fromRGB(64, 64, 88),
     star = Color3.fromRGB(220, 220, 255),
+    red = Color3.fromRGB(220, 80, 90),
 }
 
 local function tw(obj, t, props, style, dir)
@@ -635,10 +637,63 @@ local hub = {
     refresh_teleport = nil,
     player_conns = {},
     last_safe_cframe = nil,
+    destroyed = false,
 }
 
+-- destroy / deattach --------------------------------------------------------
+
+local function destroy_hub()
+    if hub.destroyed then return end
+    hub.destroyed = true
+    running = false
+
+    -- restore side effects
+    pcall(function() restore_car_limits() end)
+    pcall(function() restore_noclip() end)
+    if lighting_orig then pcall(function() set_fullbright(false) end) end
+    if next(effects_orig) ~= nil then pcall(function() set_low_graphics(false) end) end
+    pcall(function() destroy_fly() end)
+    pcall(function() clear_esp() end)
+    if car_bv then pcall(function() car_bv:Destroy() end); car_bv = nil end
+
+    -- disconnect everything
+    for _, c in ipairs(conns) do
+        pcall(function() c:Disconnect() end)
+    end
+    conns = {}
+    for p, c in pairs(hub.player_conns) do
+        pcall(function() c:Disconnect() end)
+        hub.player_conns[p] = nil
+    end
+
+    -- destroy GUIs
+    if hub.gui then
+        pcall(function() hub.gui:Destroy() end)
+        hub.gui = nil
+    end
+    if notify_frame and notify_frame.Parent then
+        pcall(function() notify_frame.Parent:Destroy() end)
+    end
+    notify_frame = nil
+    notify_label = nil
+
+    hub.window = nil
+    hub.icon = nil
+    hub.window_scale = nil
+    hub.icon_scale = nil
+    hub.icon_stroke = nil
+    hub.teleport_page = nil
+    hub.refresh_teleport = nil
+
+    -- release globals
+    getgenv().PhantomHub = nil
+    getgenv().PhantomHubInfo = nil
+end
+
+-- window open/close ---------------------------------------------------------
+
 local function open_window()
-    if hub.window_open then return end
+    if hub.window_open or not hub.window then return end
     hub.window_open = true
     if hub.icon then
         tw(hub.icon_scale, 0.12, {Scale = 0.4}, Enum.EasingStyle.Quart, Enum.EasingDirection.In)
@@ -678,7 +733,7 @@ local function make_draggable(target, handle, on_click, clamp_offscreen)
     local start_abs = nil
     local moved = false
 
-    handle.InputBegan:Connect(function(input)
+    track(handle.InputBegan:Connect(function(input)
         if input.UserInputType == Enum.UserInputType.MouseButton1
             or input.UserInputType == Enum.UserInputType.Touch then
             dragging = true
@@ -686,9 +741,9 @@ local function make_draggable(target, handle, on_click, clamp_offscreen)
             drag_start = input.Position
             start_abs = target.AbsolutePosition
         end
-    end)
+    end))
 
-    UIS.InputChanged:Connect(function(input)
+    track(UIS.InputChanged:Connect(function(input)
         if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement
             or input.UserInputType == Enum.UserInputType.Touch) then
             local delta = input.Position - drag_start
@@ -704,15 +759,15 @@ local function make_draggable(target, handle, on_click, clamp_offscreen)
                 target.Position = UDim2.fromOffset(new_x, new_y)
             end
         end
-    end)
+    end))
 
-    UIS.InputEnded:Connect(function(input)
+    track(UIS.InputEnded:Connect(function(input)
         if input.UserInputType == Enum.UserInputType.MouseButton1
             or input.UserInputType == Enum.UserInputType.Touch then
             if dragging and not moved and on_click then on_click() end
             dragging = false
         end
-    end)
+    end))
 end
 
 -- widgets -------------------------------------------------------------------
@@ -1022,7 +1077,6 @@ local function build_starfield(parent, w, h, star_count)
     field.ZIndex = 1
     field.Parent = parent
 
-    -- two soft accent blobs for depth
     for i = 1, 2 do
         local blob = Instance.new("Frame")
         local size = math.floor(w * (i == 1 and 0.55 or 0.45))
@@ -1036,10 +1090,10 @@ local function build_starfield(parent, w, h, star_count)
         local c = Instance.new("UICorner"); c.CornerRadius = UDim.new(0, 8); c.Parent = blob
 
         task.spawn(function()
-            while blob.Parent do
+            while running and blob.Parent do
                 tw(blob, 6 + i, {BackgroundTransparency = 0.94}, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut)
                 task.wait(6 + i)
-                if not blob.Parent then break end
+                if not running or not blob.Parent then break end
                 tw(blob, 6 + i, {BackgroundTransparency = 0.86}, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut)
                 task.wait(6 + i)
             end
@@ -1118,7 +1172,6 @@ local function make_gui()
     wstroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
     wstroke.Parent = window
 
-    -- starfield behind everything
     build_starfield(window, win_w, win_h, 70)
 
     local wgrad = Instance.new("UIGradient")
@@ -1129,9 +1182,8 @@ local function make_gui()
     })
     wgrad.Parent = window
 
-    -- topbar
     local title = Instance.new("TextLabel")
-    title.Size = UDim2.new(1, -70, 0, 20)
+    title.Size = UDim2.new(1, -100, 0, 20)
     title.Position = UDim2.new(0, 14, 0, 10)
     title.BackgroundTransparency = 1
     title.Text = PHANTOM_INFO.name
@@ -1143,10 +1195,10 @@ local function make_gui()
     title.Parent = window
 
     local subtitle = Instance.new("TextLabel")
-    subtitle.Size = UDim2.new(1, -70, 0, 14)
+    subtitle.Size = UDim2.new(1, -100, 0, 14)
     subtitle.Position = UDim2.new(0, 14, 0, 28)
     subtitle.BackgroundTransparency = 1
-    subtitle.Text = PHANTOM_INFO.version .. "  ·  RightShift hide"
+    subtitle.Text = PHANTOM_INFO.version .. "  ·  RightShift hide  ·  × close"
     subtitle.TextColor3 = pal.muted
     subtitle.TextSize = 10
     subtitle.Font = Enum.Font.Gotham
@@ -1155,7 +1207,7 @@ local function make_gui()
     subtitle.Parent = window
 
     local drag_bar = Instance.new("Frame")
-    drag_bar.Size = UDim2.new(1, -60, 0, 48)
+    drag_bar.Size = UDim2.new(1, -90, 0, 48)
     drag_bar.Position = UDim2.new(0, 0, 0, 0)
     drag_bar.BackgroundTransparency = 1
     drag_bar.BorderSizePixel = 0
@@ -1179,7 +1231,23 @@ local function make_gui()
     min_btn.MouseLeave:Connect(function() tw(min_btn, 0.12, {BackgroundColor3 = Color3.fromRGB(36, 36, 52)}) end)
     min_btn.MouseButton1Click:Connect(close_window)
 
-    -- sidebar
+    local close_btn = Instance.new("TextButton")
+    close_btn.Size = UDim2.new(0, 28, 0, 28)
+    close_btn.Position = UDim2.new(1, -70, 0, 10)
+    close_btn.BackgroundColor3 = Color3.fromRGB(36, 36, 52)
+    close_btn.BorderSizePixel = 0
+    close_btn.Text = "×"
+    close_btn.TextColor3 = pal.text
+    close_btn.TextSize = 18
+    close_btn.Font = Enum.Font.GothamBold
+    close_btn.AutoButtonColor = false
+    close_btn.ZIndex = 6
+    close_btn.Parent = window
+    local cbc = Instance.new("UICorner"); cbc.CornerRadius = UDim.new(0, 7); cbc.Parent = close_btn
+    close_btn.MouseEnter:Connect(function() tw(close_btn, 0.12, {BackgroundColor3 = pal.red}) end)
+    close_btn.MouseLeave:Connect(function() tw(close_btn, 0.12, {BackgroundColor3 = Color3.fromRGB(36, 36, 52)}) end)
+    close_btn.MouseButton1Click:Connect(destroy_hub)
+
     local sidebar = Instance.new("Frame")
     sidebar.Size = UDim2.new(0, 104, 1, -92)
     sidebar.Position = UDim2.new(0, 8, 0, 48)
@@ -1192,7 +1260,6 @@ local function make_gui()
     local sbst = Instance.new("UIStroke"); sbst.Color = pal.border; sbst.Thickness = 1; sbst.Transparency = 0.5
     sbst.ApplyStrokeMode = Enum.ApplyStrokeMode.Border; sbst.Parent = sidebar
 
-    -- content
     local content = Instance.new("Frame")
     content.Size = UDim2.new(1, -128, 1, -92)
     content.Position = UDim2.new(0, 120, 0, 48)
@@ -1474,23 +1541,24 @@ local function make_gui()
         if p == player then return end
         if hub.player_conns[p] then return end
         hub.player_conns[p] = p.CharacterAdded:Connect(function()
+            if not running then return end
             if hub.teleport_page and hub.teleport_page.Visible then
                 refresh_players()
             end
         end)
     end
     for _, p in ipairs(Players:GetPlayers()) do hook_player(p) end
-    Players.PlayerAdded:Connect(function(p)
+    track(Players.PlayerAdded:Connect(function(p)
         hook_player(p)
         if hub.teleport_page and hub.teleport_page.Visible then refresh_players() end
-    end)
-    Players.PlayerRemoving:Connect(function(p)
+    end))
+    track(Players.PlayerRemoving:Connect(function(p)
         if hub.player_conns[p] then
             hub.player_conns[p]:Disconnect()
             hub.player_conns[p] = nil
         end
         if hub.teleport_page and hub.teleport_page.Visible then refresh_players() end
-    end)
+    end))
 
     -- SERVER
     local server_page = pages["Server"]
@@ -1504,14 +1572,14 @@ local function make_gui()
     local misc_page = pages["Misc"]
     create_section(misc_page, "AFK")
     create_toggle(misc_page, "Anti-AFK", "anti_afk")
-    create_label(misc_page, "Bypasses Roblox's 20-min idle kick.", 20, pal.muted)
+    create_label(misc_page, "Auto-jumps after 2 min idle. Any input resets the timer.", 30, pal.muted)
 
     create_section(misc_page, "UI")
     create_toggle(misc_page, "Notifications", "notifications")
     create_label(misc_page, "Bottom-center toasts for actions (tp, hop, copy).", 30, pal.muted)
 
     create_section(misc_page, "KEYBINDS")
-    create_label(misc_page, "RightShift — hide / show hub\nF — toggle fly (when keybind enabled)\nWASD + Space/Ctrl — flight controls", 56, pal.muted)
+    create_label(misc_page, "RightShift — hide / show hub\nF — toggle fly (when keybind enabled)\n× — close hub, deattach everything", 66, pal.muted)
 
     -- INFO
     local info_page = pages["Info"]
@@ -1597,7 +1665,7 @@ end
 -- background tasks ----------------------------------------------------------
 
 task.spawn(function()
-    while true do
+    while running do
         task.wait(1.2)
         if hub.icon and hub.icon.Visible and hub.icon_stroke then
             tw(hub.icon_stroke, 0.6, {Transparency = 0.85}, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut)
@@ -1608,7 +1676,7 @@ task.spawn(function()
 end)
 
 task.spawn(function()
-    while true do
+    while running do
         task.wait(2.5)
         if hub.teleport_page and hub.teleport_page.Visible and hub.refresh_teleport then
             hub.refresh_teleport()
@@ -1617,7 +1685,7 @@ task.spawn(function()
 end)
 
 task.spawn(function()
-    while true do
+    while running do
         local t = get_tycoon()
         if status_label then
             status_label.Text = t
@@ -1645,8 +1713,7 @@ task.spawn(function()
     end
 end)
 
--- noclip + anti-void
-RunService.Stepped:Connect(function()
+track(RunService.Stepped:Connect(function()
     if config.noclip then
         local char = player.Character
         if char then
@@ -1678,19 +1745,19 @@ RunService.Stepped:Connect(function()
             end
         end
     end
-end)
+end))
 
-UIS.JumpRequest:Connect(function()
+track(UIS.JumpRequest:Connect(function()
     if config.infinite_jump then
         local hum = get_humanoid()
         if hum then pcall(function() hum:ChangeState(Enum.HumanoidStateType.Jumping) end) end
     end
-end)
+end))
 
 -- feature loops -------------------------------------------------------------
 
 task.spawn(function()
-    while true do
+    while running do
         if config.auto_collect then
             local tycoon = get_tycoon()
             if tycoon then
@@ -1703,7 +1770,7 @@ task.spawn(function()
 end)
 
 task.spawn(function()
-    while true do
+    while running do
         if config.collect_all_tycoons then
             for _, t in ipairs(get_kit_tycoons()) do
                 local giver = get_giver(t)
@@ -1715,7 +1782,7 @@ task.spawn(function()
 end)
 
 task.spawn(function()
-    while true do
+    while running do
         if config.auto_claim then
             for _, d in ipairs(Workspace:GetDescendants()) do
                 if d:IsA("BasePart") and d:FindFirstChild("TouchInterest") then
@@ -1731,7 +1798,7 @@ task.spawn(function()
 end)
 
 task.spawn(function()
-    while true do
+    while running do
         if config.auto_buy then
             local tycoon = get_tycoon()
             if tycoon then
@@ -1778,7 +1845,7 @@ task.spawn(function()
 end)
 
 task.spawn(function()
-    while true do
+    while running do
         if config.auto_presents then
             for _, model in ipairs(Workspace:GetChildren()) do
                 if model:IsA("Model") and (model.Name:lower():find("present") or model.Name:lower():find("gift")) then
@@ -1804,7 +1871,7 @@ task.spawn(function()
 end)
 
 task.spawn(function()
-    while true do
+    while running do
         if config.esp_players then
             for _, p in ipairs(Players:GetPlayers()) do
                 if p ~= player and p.Character then create_esp(p.Character, "player") end
@@ -1822,7 +1889,7 @@ task.spawn(function()
     end
 end)
 
-RunService.Heartbeat:Connect(function()
+track(RunService.Heartbeat:Connect(function()
     if config.walk_speed_enabled then
         local hum = get_humanoid()
         if hum then hum.WalkSpeed = config.walk_speed end
@@ -1837,9 +1904,9 @@ RunService.Heartbeat:Connect(function()
     if config.car_speed_enabled then
         apply_car_speed()
     end
-end)
+end))
 
-RunService.RenderStepped:Connect(function()
+track(RunService.RenderStepped:Connect(function()
     if not config.fly_enabled then return end
     local char = player.Character
     if not char then return end
@@ -1883,17 +1950,56 @@ RunService.RenderStepped:Connect(function()
         fly_bv.Velocity = Vector3.zero
     end
     fly_bg.CFrame = cam.CFrame
-end)
+end))
 
-player.Idled:Connect(function()
-    if config.anti_afk then
-        VirtualUser:CaptureController()
-        VirtualUser:ClickButton2(Vector2.new())
+-- ANTI-AFK: physical jump on idle, resets on any input ----------------------
+
+do
+    local last_activity = os.clock()
+
+    local function mark_active()
+        last_activity = os.clock()
     end
-end)
 
-UIS.InputBegan:Connect(function(input, gameProcessed)
-    if gameProcessed then return end
+    track(UIS.InputBegan:Connect(mark_active))
+    track(UIS.InputChanged:Connect(mark_active))
+    track(UIS.InputEnded:Connect(mark_active))
+
+    task.spawn(function()
+        while running do
+            task.wait(30)
+            if not running then break end
+            if config.anti_afk and (os.clock() - last_activity) > 120 then
+                local hum = get_humanoid()
+                local root = get_root()
+                if hum and root then
+                    pcall(function()
+                        hum.Jump = true
+                        hum:ChangeState(Enum.HumanoidStateType.Jumping)
+                    end)
+                    pcall(function()
+                        VirtualUser:CaptureController()
+                        VirtualUser:ClickButton1(Vector2.new())
+                        VirtualUser:ClickButton2(Vector2.new())
+                    end)
+                    last_activity = os.clock()
+                end
+            end
+        end
+    end)
+
+    track(player.Idled:Connect(function()
+        if config.anti_afk then
+            VirtualUser:CaptureController()
+            VirtualUser:ClickButton2(Vector2.new())
+        end
+    end))
+end
+
+-- hotkeys -------------------------------------------------------------------
+
+track(UIS.InputBegan:Connect(function(input, gameProcessed)
+    if gameProcessed or not running then return end
     if input.KeyCode == Enum.KeyCode.RightShift then
         if hub.window_open then close_window() else open_window() end
     elseif input.KeyCode == Enum.KeyCode.F and config.fly_keybind then
@@ -1903,6 +2009,6 @@ UIS.InputBegan:Connect(function(input, gameProcessed)
             if not config.fly_enabled then destroy_fly() end
         end
     end
-end)
+end))
 
 make_gui()
