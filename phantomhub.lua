@@ -1,6 +1,6 @@
--- Phantom Hub | Mega Mansion Tycoon | v2.4.0
--- Right-side tabbed hub | animated UI | numeric inputs | WASD fly
--- Anti-AFK, Anti-Void, NoClip, Inf Jump, Fullbright, Low Graphics, Server Hop, Auto Claim
+-- Phantom Hub | Mega Mansion Tycoon | v3.0.0
+-- Starfield UI | animated hub | numeric inputs | WASD fly (F gated)
+-- Teleport to player OR their house | car speed fixed (MaxSpeed+Torque)
 -- Executor: Luau executor with firetouchinterest / fireclickdetector / setclipboard / game:HttpGet
 
 local Players = game:GetService("Players")
@@ -12,12 +12,13 @@ local TweenService = game:GetService("TweenService")
 local HttpService = game:GetService("HttpService")
 local TeleportService = game:GetService("TeleportService")
 local Lighting = game:GetService("Lighting")
+local Stats = game:GetService("Stats")
 local UIS = UserInputService
 local player = Players.LocalPlayer
 
 local PHANTOM_INFO = {
     name = "Phantom Hub",
-    version = "v2.4.0",
+    version = "v3.0.0",
     developer = "8ock",
     discord_user = "8ock",
     discord_invite = "dsc.gg/phantomhub",
@@ -49,8 +50,9 @@ local config = {
     -- movement
     fly_enabled = false,
     fly_speed = 50,
+    fly_keybind = false,
     car_speed_enabled = false,
-    car_speed = 50,
+    car_speed = 150,
     -- misc
     anti_afk = false,
     notifications = true,
@@ -64,24 +66,24 @@ getgenv().PhantomHubInfo = PHANTOM_INFO
 -- palette -------------------------------------------------------------------
 
 local pal = {
-    bg = Color3.fromRGB(13, 13, 18),
-    panel = Color3.fromRGB(18, 18, 25),
-    card = Color3.fromRGB(24, 24, 34),
-    card_hover = Color3.fromRGB(32, 32, 46),
-    sidebar = Color3.fromRGB(15, 15, 21),
+    bg = Color3.fromRGB(10, 10, 16),
+    panel = Color3.fromRGB(17, 17, 26),
+    card = Color3.fromRGB(23, 23, 35),
+    card_hover = Color3.fromRGB(32, 32, 50),
+    sidebar = Color3.fromRGB(13, 13, 21),
     accent = Color3.fromRGB(139, 92, 246),
-    accent_light = Color3.fromRGB(180, 140, 255),
-    text = Color3.fromRGB(240, 240, 248),
-    muted = Color3.fromRGB(145, 145, 165),
-    border = Color3.fromRGB(38, 38, 52),
-    off = Color3.fromRGB(46, 46, 60),
+    accent_light = Color3.fromRGB(184, 148, 255),
+    accent_deep = Color3.fromRGB(88, 60, 180),
+    text = Color3.fromRGB(240, 240, 250),
+    muted = Color3.fromRGB(142, 142, 168),
+    border = Color3.fromRGB(38, 38, 56),
+    off = Color3.fromRGB(46, 46, 64),
     on = Color3.fromRGB(139, 92, 246),
     green = Color3.fromRGB(56, 176, 106),
     blue = Color3.fromRGB(74, 122, 220),
-    hover_light = Color3.fromRGB(62, 62, 82),
+    hover_light = Color3.fromRGB(64, 64, 88),
+    star = Color3.fromRGB(220, 220, 255),
 }
-
--- animation helper ----------------------------------------------------------
 
 local function tw(obj, t, props, style, dir)
     if not obj then return nil end
@@ -107,13 +109,13 @@ local function ensure_notify()
     frame.AnchorPoint = Vector2.new(0.5, 1)
     frame.Position = UDim2.new(0.5, 0, 1, 30)
     frame.Size = UDim2.new(0, 240, 0, 36)
-    frame.BackgroundColor3 = Color3.fromRGB(18, 18, 26)
+    frame.BackgroundColor3 = Color3.fromRGB(15, 15, 24)
     frame.BorderSizePixel = 0
     frame.Visible = false
     frame.Parent = gui
 
-    local c = Instance.new("UICorner"); c.CornerRadius = UDim.new(0, 8); c.Parent = frame
-    local s = Instance.new("UIStroke"); s.Color = pal.accent; s.Thickness = 1.5; s.Parent = frame
+    local c = Instance.new("UICorner"); c.CornerRadius = UDim.new(0, 9); c.Parent = frame
+    local s = Instance.new("UIStroke"); s.Color = pal.accent; s.Thickness = 1.5; s.Transparency = 0.2; s.Parent = frame
 
     local lbl = Instance.new("TextLabel")
     lbl.Size = UDim2.new(1, -24, 1, 0)
@@ -147,7 +149,7 @@ local function notify(text)
     end)
 end
 
--- helpers -------------------------------------------------------------------
+-- core helpers --------------------------------------------------------------
 
 local function get_root()
     local char = player.Character
@@ -176,6 +178,23 @@ local function tycoon_owner_name(t)
     local o = t:FindFirstChild("Owner")
     if o and o:IsA("ObjectValue") and o.Value then return o.Value.Name end
     return "no owner"
+end
+
+local function tycoon_owner_player(t)
+    local o = t:FindFirstChild("Owner")
+    if o and o:IsA("ObjectValue") and o.Value then return o.Value end
+    return nil
+end
+
+local function get_tycoon_for_player(p)
+    if not p then return nil end
+    for _, t in ipairs(get_kit_tycoons()) do
+        local o = t:FindFirstChild("Owner")
+        if o and o:IsA("ObjectValue") and o.Value == p then
+            return t
+        end
+    end
+    return nil
 end
 
 local function get_tycoon()
@@ -282,21 +301,36 @@ local function teleport_to(cframe)
 end
 
 local function teleport_to_player(p)
-    if not p or p == player then return end
+    if not p then return end
+    if p == player then notify("that's you"); return end
     local char = p.Character
     local hrp = char and char:FindFirstChild("HumanoidRootPart")
     if hrp then
         teleport_to(hrp.CFrame + Vector3.new(0, 3, 0))
         notify("tp: " .. p.Name)
+    else
+        notify(p.Name .. " has no character")
     end
 end
 
-local function teleport_to_tycoon(t)
-    if not t then return end
+local function teleport_to_tycoon(t, label)
+    if not t then notify("no plot found"); return end
     local part = t.PrimaryPart or t:FindFirstChildWhichIsA("BasePart", true)
     if part then
         teleport_to(part.CFrame + Vector3.new(0, 5, 0))
-        notify("tp: " .. t.Name)
+        notify("tp: " .. (label or t.Name))
+    else
+        notify("plot has no part")
+    end
+end
+
+local function teleport_to_player_house(p)
+    if not p then return end
+    local t = get_tycoon_for_player(p)
+    if t then
+        teleport_to_tycoon(t, p.Name .. "'s plot")
+    else
+        notify(p.Name .. " has no plot yet")
     end
 end
 
@@ -393,7 +427,7 @@ local function destroy_fly()
     end
 end
 
--- noclip state --------------------------------------------------------------
+-- noclip -------------------------------------------------------------------
 
 local noclip_restore = {}
 
@@ -405,7 +439,7 @@ local function restore_noclip()
     noclip_restore = {}
 end
 
--- lighting ----------------------------------------------------------------
+-- lighting / graphics --------------------------------------------------------
 
 local lighting_orig = nil
 
@@ -438,8 +472,6 @@ local function set_fullbright(on)
     end
 end
 
--- low graphics -------------------------------------------------------------
-
 local effects_orig = {}
 
 local function set_low_graphics(on)
@@ -459,33 +491,91 @@ local function set_low_graphics(on)
     end
 end
 
--- car speed ----------------------------------------------------------------
+-- car speed (fixed) ----------------------------------------------------------
 
 local car_bv = nil
+local car_original = { max_speed = nil, torque = nil, turn_speed = nil, seat = nil }
+
+local function restore_car_limits()
+    local seat = car_original.seat
+    if seat and seat.Parent then
+        pcall(function()
+            if car_original.max_speed ~= nil then seat.MaxSpeed = car_original.max_speed end
+            if car_original.torque ~= nil then seat.Torque = car_original.torque end
+            if car_original.turn_speed ~= nil then seat.TurnSpeed = car_original.turn_speed end
+        end)
+    end
+    car_original.seat = nil
+    car_original.max_speed = nil
+    car_original.torque = nil
+    car_original.turn_speed = nil
+end
 
 local function apply_car_speed()
     local char = player.Character
     if not char then return end
-    local seat = char:FindFirstChildOfClass("VehicleSeat")
-    if not seat then
+
+    local seat = char:FindFirstChildOfClass("VehicleSeat") or char:FindFirstChildOfClass("Seat")
+    if not seat or not config.car_speed_enabled then
         if car_bv then car_bv:Destroy(); car_bv = nil end
+        restore_car_limits()
         return
     end
+
+    if car_original.seat ~= seat then
+        if car_original.seat then restore_car_limits() end
+        car_original.seat = seat
+        if seat:IsA("VehicleSeat") then
+            pcall(function()
+                car_original.max_speed = seat.MaxSpeed
+                car_original.torque = seat.Torque
+                car_original.turn_speed = seat.TurnSpeed
+            end)
+        end
+    end
+
+    if seat:IsA("VehicleSeat") then
+        pcall(function()
+            seat.MaxSpeed = math.max(config.car_speed, 1000)
+            seat.Torque = math.huge
+        end)
+    end
+
     local vehicle = seat:FindFirstAncestorOfClass("Model")
-    if not vehicle then return end
-    local primary = vehicle.PrimaryPart or vehicle:FindFirstChildWhichIsA("BasePart")
-    if not primary then return end
-    if not car_bv or car_bv.Parent ~= primary then
+    if vehicle then
+        local stats = vehicle:FindFirstChild("Stats")
+        if stats then
+            local ms = stats:FindFirstChild("MaxSpeed")
+            if ms and ms:IsA("ValueBase") then pcall(function() ms.Value = math.max(config.car_speed, 1000) end) end
+            local at = stats:FindFirstChild("AccelerateTorque")
+            if at and at:IsA("ValueBase") then pcall(function() at.Value = math.huge end) end
+        end
+    end
+
+    local root = seat.AssemblyRootPart or (vehicle and vehicle.PrimaryPart)
+    if not root then return end
+
+    local existing = vehicle and vehicle:FindFirstChildWhichIsA("BodyVelocity", true)
+    if existing then
+        pcall(function()
+            existing.MaxForce = Vector3.new(math.huge, math.huge, math.huge)
+            existing.P = 1250
+            existing.Velocity = seat.CFrame.LookVector * config.car_speed
+        end)
+        return
+    end
+
+    if not car_bv or car_bv.Parent ~= root then
         if car_bv then car_bv:Destroy() end
         car_bv = Instance.new("BodyVelocity")
-        car_bv.MaxForce = Vector3.new(1e6, 0, 1e6)
+        car_bv.MaxForce = Vector3.new(math.huge, math.huge, math.huge)
         car_bv.P = 1250
-        car_bv.Parent = primary
+        car_bv.Parent = root
     end
     car_bv.Velocity = seat.CFrame.LookVector * config.car_speed
 end
 
--- server actions ------------------------------------------------------------
+-- server actions -------------------------------------------------------------
 
 local function rejoin_server()
     notify("rejoining server...")
@@ -512,10 +602,9 @@ local function server_hop()
         local maxp = s.maxPlayers or 30
         if id and id ~= current and playing < maxp then
             notify("hop: joining " .. tostring(id):sub(1, 8) .. "...")
-            local ok3 = pcall(function()
+            pcall(function()
                 TeleportService:TeleportToPlaceInstance(game.PlaceId, id, player)
             end)
-            if not ok3 then notify("hop: teleport error") end
             return
         end
     end
@@ -547,8 +636,6 @@ local hub = {
     player_conns = {},
     last_safe_cframe = nil,
 }
-
--- window open/close ---------------------------------------------------------
 
 local function open_window()
     if hub.window_open then return end
@@ -584,8 +671,6 @@ local function close_window()
         tw(hub.icon_scale, 0.28, {Scale = 1}, Enum.EasingStyle.Back, Enum.EasingDirection.Out)
     end
 end
-
--- draggable -----------------------------------------------------------------
 
 local function make_draggable(target, handle, on_click, clamp_offscreen)
     local dragging = false
@@ -630,7 +715,7 @@ local function make_draggable(target, handle, on_click, clamp_offscreen)
     end)
 end
 
--- UI widgets ----------------------------------------------------------------
+-- widgets -------------------------------------------------------------------
 
 local function refresh_toggle(key, animate)
     local ref = toggle_refs[key]
@@ -669,11 +754,20 @@ local function create_toggle(parent, label, key, on_change)
     row.Parent = parent
     local rc = Instance.new("UICorner"); rc.CornerRadius = UDim.new(0, 8); rc.Parent = row
 
+    local rst = Instance.new("UIStroke")
+    rst.Color = pal.border
+    rst.Thickness = 1
+    rst.Transparency = 0.6
+    rst.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+    rst.Parent = row
+
     row.MouseEnter:Connect(function()
         tw(row, 0.12, {BackgroundColor3 = pal.card_hover})
+        tw(rst, 0.12, {Transparency = 0.1})
     end)
     row.MouseLeave:Connect(function()
         tw(row, 0.12, {BackgroundColor3 = pal.card})
+        tw(rst, 0.12, {Transparency = 0.6})
     end)
 
     local lbl = Instance.new("TextLabel")
@@ -728,12 +822,19 @@ local function create_number(parent, label, key, min_value, max_value, on_apply)
     row.Parent = parent
     local rc = Instance.new("UICorner"); rc.CornerRadius = UDim.new(0, 8); rc.Parent = row
 
+    local rst = Instance.new("UIStroke")
+    rst.Color = pal.border
+    rst.Thickness = 1
+    rst.Transparency = 0.6
+    rst.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+    rst.Parent = row
+
     local lbl = Instance.new("TextLabel")
     lbl.Size = UDim2.new(1, -16, 0, 16)
     lbl.Position = UDim2.new(0, 12, 0, 6)
     lbl.BackgroundTransparency = 1
     lbl.Text = label .. "  ·  " .. tostring(config[key])
-    lbl.TextColor3 = Color3.fromRGB(220, 220, 232)
+    lbl.TextColor3 = Color3.fromRGB(220, 220, 236)
     lbl.TextSize = 11
     lbl.Font = Enum.Font.GothamMedium
     lbl.TextXAlignment = Enum.TextXAlignment.Left
@@ -742,7 +843,7 @@ local function create_number(parent, label, key, min_value, max_value, on_apply)
     local textbox = Instance.new("TextBox")
     textbox.Size = UDim2.new(1, -82, 0, 26)
     textbox.Position = UDim2.new(0, 12, 0, 30)
-    textbox.BackgroundColor3 = Color3.fromRGB(38, 38, 50)
+    textbox.BackgroundColor3 = Color3.fromRGB(34, 34, 48)
     textbox.BorderSizePixel = 0
     textbox.Text = tostring(config[key])
     textbox.TextColor3 = pal.text
@@ -755,7 +856,7 @@ local function create_number(parent, label, key, min_value, max_value, on_apply)
     local set_btn = Instance.new("TextButton")
     set_btn.Size = UDim2.new(0, 56, 0, 26)
     set_btn.Position = UDim2.new(1, -68, 0, 30)
-    set_btn.BackgroundColor3 = Color3.fromRGB(52, 52, 68)
+    set_btn.BackgroundColor3 = Color3.fromRGB(48, 48, 66)
     set_btn.BorderSizePixel = 0
     set_btn.Text = "SET"
     set_btn.TextColor3 = pal.text
@@ -766,7 +867,7 @@ local function create_number(parent, label, key, min_value, max_value, on_apply)
     local sc = Instance.new("UICorner"); sc.CornerRadius = UDim.new(0, 6); sc.Parent = set_btn
 
     set_btn.MouseEnter:Connect(function() tw(set_btn, 0.12, {BackgroundColor3 = pal.accent}) end)
-    set_btn.MouseLeave:Connect(function() tw(set_btn, 0.12, {BackgroundColor3 = Color3.fromRGB(52, 52, 68)}) end)
+    set_btn.MouseLeave:Connect(function() tw(set_btn, 0.12, {BackgroundColor3 = Color3.fromRGB(48, 48, 66)}) end)
 
     local function apply()
         local n = tonumber(textbox.Text)
@@ -786,7 +887,7 @@ end
 local function create_button(parent, text, on_click)
     local btn = Instance.new("TextButton")
     btn.Size = UDim2.new(1, -8, 0, 34)
-    btn.BackgroundColor3 = Color3.fromRGB(48, 48, 62)
+    btn.BackgroundColor3 = Color3.fromRGB(42, 42, 60)
     btn.BorderSizePixel = 0
     btn.Text = text
     btn.TextColor3 = pal.text
@@ -796,8 +897,21 @@ local function create_button(parent, text, on_click)
     btn.Parent = parent
     local c = Instance.new("UICorner"); c.CornerRadius = UDim.new(0, 8); c.Parent = btn
 
-    btn.MouseEnter:Connect(function() tw(btn, 0.12, {BackgroundColor3 = pal.accent}) end)
-    btn.MouseLeave:Connect(function() tw(btn, 0.12, {BackgroundColor3 = Color3.fromRGB(48, 48, 62)}) end)
+    local st = Instance.new("UIStroke")
+    st.Color = pal.border
+    st.Thickness = 1
+    st.Transparency = 0.5
+    st.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+    st.Parent = btn
+
+    btn.MouseEnter:Connect(function()
+        tw(btn, 0.12, {BackgroundColor3 = pal.accent})
+        tw(st, 0.12, {Transparency = 0.2, Color = pal.accent_light})
+    end)
+    btn.MouseLeave:Connect(function()
+        tw(btn, 0.12, {BackgroundColor3 = Color3.fromRGB(42, 42, 60)})
+        tw(st, 0.12, {Transparency = 0.5, Color = pal.border})
+    end)
     btn.MouseButton1Click:Connect(on_click)
     return btn
 end
@@ -847,13 +961,13 @@ end
 local function make_list_row(parent, label, buttons)
     local row = Instance.new("Frame")
     row.Size = UDim2.new(1, 0, 0, 30)
-    row.BackgroundColor3 = Color3.fromRGB(28, 28, 40)
+    row.BackgroundColor3 = Color3.fromRGB(26, 26, 40)
     row.BorderSizePixel = 0
     row.Parent = parent
     local rc = Instance.new("UICorner"); rc.CornerRadius = UDim.new(0, 6); rc.Parent = row
 
     row.MouseEnter:Connect(function() tw(row, 0.12, {BackgroundColor3 = pal.card_hover}) end)
-    row.MouseLeave:Connect(function() tw(row, 0.12, {BackgroundColor3 = Color3.fromRGB(28, 28, 40)}) end)
+    row.MouseLeave:Connect(function() tw(row, 0.12, {BackgroundColor3 = Color3.fromRGB(26, 26, 40)}) end)
 
     local total_w = 0
     for _, b in ipairs(buttons) do total_w += (b.width or 36) + 4 end
@@ -864,7 +978,7 @@ local function make_list_row(parent, label, buttons)
     lbl.Position = UDim2.new(0, 10, 0, 0)
     lbl.BackgroundTransparency = 1
     lbl.Text = label
-    lbl.TextColor3 = Color3.fromRGB(228, 228, 236)
+    lbl.TextColor3 = Color3.fromRGB(228, 228, 238)
     lbl.TextSize = 11
     lbl.Font = Enum.Font.Gotham
     lbl.TextXAlignment = Enum.TextXAlignment.Left
@@ -878,7 +992,7 @@ local function make_list_row(parent, label, buttons)
         local btn = Instance.new("TextButton")
         btn.Size = UDim2.new(0, w, 0, 22)
         btn.Position = UDim2.new(1, -(x_from_right + w), 0.5, -11)
-        btn.BackgroundColor3 = b.color or Color3.fromRGB(56, 56, 72)
+        btn.BackgroundColor3 = b.color or Color3.fromRGB(52, 52, 70)
         btn.BorderSizePixel = 0
         btn.Text = b.text
         btn.TextColor3 = pal.text
@@ -888,13 +1002,78 @@ local function make_list_row(parent, label, buttons)
         btn.Parent = row
         local bc = Instance.new("UICorner"); bc.CornerRadius = UDim.new(0, 5); bc.Parent = btn
 
-        local base = b.color or Color3.fromRGB(56, 56, 72)
+        local base = b.color or Color3.fromRGB(52, 52, 70)
         btn.MouseEnter:Connect(function() tw(btn, 0.12, {BackgroundColor3 = pal.hover_light}) end)
         btn.MouseLeave:Connect(function() tw(btn, 0.12, {BackgroundColor3 = base}) end)
         btn.MouseButton1Click:Connect(b.callback)
         x_from_right = x_from_right + w + 4
     end
     return row
+end
+
+-- starfield -----------------------------------------------------------------
+
+local function build_starfield(parent, w, h, star_count)
+    local field = Instance.new("Frame")
+    field.Name = "Starfield"
+    field.Size = UDim2.new(1, 0, 1, 0)
+    field.BackgroundTransparency = 1
+    field.ClipsDescendants = true
+    field.ZIndex = 1
+    field.Parent = parent
+
+    -- two soft accent blobs for depth
+    for i = 1, 2 do
+        local blob = Instance.new("Frame")
+        local size = math.floor(w * (i == 1 and 0.55 or 0.45))
+        blob.Size = UDim2.new(0, size, 0, size)
+        blob.Position = i == 1 and UDim2.new(-0.3, 0, -0.35, 0) or UDim2.new(0.75, 0, 0.7, 0)
+        blob.BackgroundColor3 = i == 1 and Color3.fromRGB(50, 34, 96) or Color3.fromRGB(32, 46, 96)
+        blob.BackgroundTransparency = 0.88
+        blob.BorderSizePixel = 0
+        blob.ZIndex = 1
+        blob.Parent = field
+        local c = Instance.new("UICorner"); c.CornerRadius = UDim.new(0, 8); c.Parent = blob
+
+        task.spawn(function()
+            while blob.Parent do
+                tw(blob, 6 + i, {BackgroundTransparency = 0.94}, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut)
+                task.wait(6 + i)
+                if not blob.Parent then break end
+                tw(blob, 6 + i, {BackgroundTransparency = 0.86}, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut)
+                task.wait(6 + i)
+            end
+        end)
+    end
+
+    math.randomseed(os.time())
+    for i = 1, star_count do
+        local star = Instance.new("Frame")
+        local sz = math.random(2, 4)
+        star.Size = UDim2.new(0, sz, 0, sz)
+        star.Position = UDim2.new(math.random(), 0, math.random(), 0)
+        star.BackgroundColor3 = pal.star
+        star.BorderSizePixel = 0
+        star.BackgroundTransparency = math.random(30, 90) / 100
+        star.ZIndex = 1
+        star.Parent = field
+        local c = Instance.new("UICorner"); c.CornerRadius = UDim.new(1, 0); c.Parent = star
+
+        local twinkle = TweenInfo.new(
+            1.5 + math.random() * 3.5,
+            Enum.EasingStyle.Sine,
+            Enum.EasingDirection.InOut,
+            -1,
+            true,
+            0
+        )
+        local tween = TweenService:Create(star, twinkle, {
+            BackgroundTransparency = math.random(0, 30) / 100,
+        })
+        tween:Play()
+    end
+
+    return field
 end
 
 -- GUI -----------------------------------------------------------------------
@@ -908,7 +1087,7 @@ local function make_gui()
     hub.gui = gui
 
     local vp = Workspace.CurrentCamera and Workspace.CurrentCamera.ViewportSize or Vector2.new(1920, 1080)
-    local win_w = math.min(380, vp.X - 60)
+    local win_w = math.min(400, vp.X - 60)
     local win_h = math.min(600, vp.Y - 60)
     local icon_size = 52
 
@@ -920,10 +1099,12 @@ local function make_gui()
     window.Position = UDim2.fromOffset(vp.X - win_w - 24, math.max(0, (vp.Y - win_h) / 2))
     window.BackgroundColor3 = pal.bg
     window.BorderSizePixel = 0
+    window.ClipsDescendants = true
+    window.ZIndex = 0
     window.Parent = gui
     hub.window = window
 
-    local wc = Instance.new("UICorner"); wc.CornerRadius = UDim.new(0, 12); wc.Parent = window
+    local wc = Instance.new("UICorner"); wc.CornerRadius = UDim.new(0, 14); wc.Parent = window
 
     local window_scale = Instance.new("UIScale")
     window_scale.Scale = 0.6
@@ -931,20 +1112,24 @@ local function make_gui()
     hub.window_scale = window_scale
 
     local wstroke = Instance.new("UIStroke")
-    wstroke.Color = pal.border
-    wstroke.Thickness = 1
-    wstroke.Transparency = 0.3
+    wstroke.Color = pal.accent
+    wstroke.Thickness = 1.5
+    wstroke.Transparency = 0.55
     wstroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
     wstroke.Parent = window
+
+    -- starfield behind everything
+    build_starfield(window, win_w, win_h, 70)
 
     local wgrad = Instance.new("UIGradient")
     wgrad.Rotation = 90
     wgrad.Color = ColorSequence.new({
-        ColorSequenceKeypoint.new(0, Color3.fromRGB(20, 20, 28)),
-        ColorSequenceKeypoint.new(1, pal.bg),
+        ColorSequenceKeypoint.new(0, Color3.fromRGB(18, 16, 30)),
+        ColorSequenceKeypoint.new(1, Color3.fromRGB(8, 8, 14)),
     })
     wgrad.Parent = window
 
+    -- topbar
     local title = Instance.new("TextLabel")
     title.Size = UDim2.new(1, -70, 0, 20)
     title.Position = UDim2.new(0, 14, 0, 10)
@@ -954,17 +1139,19 @@ local function make_gui()
     title.TextSize = 15
     title.Font = Enum.Font.GothamBold
     title.TextXAlignment = Enum.TextXAlignment.Left
+    title.ZIndex = 3
     title.Parent = window
 
     local subtitle = Instance.new("TextLabel")
     subtitle.Size = UDim2.new(1, -70, 0, 14)
     subtitle.Position = UDim2.new(0, 14, 0, 28)
     subtitle.BackgroundTransparency = 1
-    subtitle.Text = PHANTOM_INFO.version .. "  ·  RightShift hide  ·  F fly"
+    subtitle.Text = PHANTOM_INFO.version .. "  ·  RightShift hide"
     subtitle.TextColor3 = pal.muted
     subtitle.TextSize = 10
     subtitle.Font = Enum.Font.Gotham
     subtitle.TextXAlignment = Enum.TextXAlignment.Left
+    subtitle.ZIndex = 3
     subtitle.Parent = window
 
     local drag_bar = Instance.new("Frame")
@@ -972,36 +1159,45 @@ local function make_gui()
     drag_bar.Position = UDim2.new(0, 0, 0, 0)
     drag_bar.BackgroundTransparency = 1
     drag_bar.BorderSizePixel = 0
+    drag_bar.ZIndex = 5
     drag_bar.Parent = window
 
     local min_btn = Instance.new("TextButton")
     min_btn.Size = UDim2.new(0, 28, 0, 28)
     min_btn.Position = UDim2.new(1, -38, 0, 10)
-    min_btn.BackgroundColor3 = Color3.fromRGB(40, 40, 54)
+    min_btn.BackgroundColor3 = Color3.fromRGB(36, 36, 52)
     min_btn.BorderSizePixel = 0
     min_btn.Text = "—"
     min_btn.TextColor3 = pal.text
     min_btn.TextSize = 16
     min_btn.Font = Enum.Font.GothamBold
     min_btn.AutoButtonColor = false
+    min_btn.ZIndex = 6
     min_btn.Parent = window
     local mbc = Instance.new("UICorner"); mbc.CornerRadius = UDim.new(0, 7); mbc.Parent = min_btn
     min_btn.MouseEnter:Connect(function() tw(min_btn, 0.12, {BackgroundColor3 = pal.accent}) end)
-    min_btn.MouseLeave:Connect(function() tw(min_btn, 0.12, {BackgroundColor3 = Color3.fromRGB(40, 40, 54)}) end)
+    min_btn.MouseLeave:Connect(function() tw(min_btn, 0.12, {BackgroundColor3 = Color3.fromRGB(36, 36, 52)}) end)
     min_btn.MouseButton1Click:Connect(close_window)
 
+    -- sidebar
     local sidebar = Instance.new("Frame")
     sidebar.Size = UDim2.new(0, 104, 1, -92)
     sidebar.Position = UDim2.new(0, 8, 0, 48)
     sidebar.BackgroundColor3 = pal.sidebar
+    sidebar.BackgroundTransparency = 0.15
     sidebar.BorderSizePixel = 0
+    sidebar.ZIndex = 2
     sidebar.Parent = window
-    local sbc = Instance.new("UICorner"); sbc.CornerRadius = UDim.new(0, 8); sbc.Parent = sidebar
+    local sbc = Instance.new("UICorner"); sbc.CornerRadius = UDim.new(0, 10); sbc.Parent = sidebar
+    local sbst = Instance.new("UIStroke"); sbst.Color = pal.border; sbst.Thickness = 1; sbst.Transparency = 0.5
+    sbst.ApplyStrokeMode = Enum.ApplyStrokeMode.Border; sbst.Parent = sidebar
 
+    -- content
     local content = Instance.new("Frame")
     content.Size = UDim2.new(1, -128, 1, -92)
     content.Position = UDim2.new(0, 120, 0, 48)
     content.BackgroundTransparency = 1
+    content.ZIndex = 2
     content.Parent = window
 
     local tab_names = {"Main", "Player", "ESP", "Movement", "Teleport", "Server", "Misc", "Info"}
@@ -1023,11 +1219,11 @@ local function make_gui()
         end
         for tab_name, btn in pairs(tab_buttons) do
             local active = (tab_name == name)
-            tw(btn, 0.16, {BackgroundColor3 = active and Color3.fromRGB(38, 38, 56) or Color3.fromRGB(24, 24, 34)})
-            btn.TextColor3 = active and pal.text or Color3.fromRGB(170, 170, 190)
+            tw(btn, 0.16, {BackgroundColor3 = active and Color3.fromRGB(40, 34, 66) or Color3.fromRGB(22, 22, 34)})
+            btn.TextColor3 = active and pal.text or Color3.fromRGB(168, 168, 190)
             local ind = tab_indicators[tab_name]
             if ind then
-                ind.BackgroundColor3 = active and pal.accent or Color3.fromRGB(60, 60, 80)
+                ind.BackgroundColor3 = active and pal.accent or Color3.fromRGB(56, 56, 78)
             end
         end
         if refresh_fns[name] then refresh_fns[name]() end
@@ -1037,21 +1233,23 @@ local function make_gui()
         local btn = Instance.new("TextButton")
         btn.Size = UDim2.new(1, -16, 0, 40)
         btn.Position = UDim2.new(0, 8, 0, 8 + (i - 1) * 44)
-        btn.BackgroundColor3 = Color3.fromRGB(24, 24, 34)
+        btn.BackgroundColor3 = Color3.fromRGB(22, 22, 34)
         btn.BorderSizePixel = 0
         btn.Text = name
-        btn.TextColor3 = Color3.fromRGB(170, 170, 190)
+        btn.TextColor3 = Color3.fromRGB(168, 168, 190)
         btn.TextSize = 12
         btn.Font = Enum.Font.GothamMedium
         btn.AutoButtonColor = false
+        btn.ZIndex = 3
         btn.Parent = sidebar
-        local bc = Instance.new("UICorner"); bc.CornerRadius = UDim.new(0, 6); bc.Parent = btn
+        local bc = Instance.new("UICorner"); bc.CornerRadius = UDim.new(0, 7); bc.Parent = btn
 
         local ind = Instance.new("Frame")
         ind.Size = UDim2.new(0, 3, 0, 22)
         ind.Position = UDim2.new(0, 0, 0.5, -11)
-        ind.BackgroundColor3 = Color3.fromRGB(60, 60, 80)
+        ind.BackgroundColor3 = Color3.fromRGB(56, 56, 78)
         ind.BorderSizePixel = 0
+        ind.ZIndex = 4
         ind.Parent = btn
         local ic = Instance.new("UICorner"); ic.CornerRadius = UDim.new(0, 2); ic.Parent = ind
 
@@ -1064,6 +1262,7 @@ local function make_gui()
         page.AutomaticCanvasSize = Enum.AutomaticSize.Y
         page.CanvasSize = UDim2.new(0, 0, 0, 0)
         page.Visible = false
+        page.ZIndex = 3
         page.Parent = content
 
         local layout = Instance.new("UIListLayout")
@@ -1077,18 +1276,16 @@ local function make_gui()
 
         btn.MouseEnter:Connect(function()
             if pages[name].Visible then return end
-            tw(btn, 0.12, {BackgroundColor3 = Color3.fromRGB(34, 34, 48)})
+            tw(btn, 0.12, {BackgroundColor3 = Color3.fromRGB(32, 32, 48)})
         end)
         btn.MouseLeave:Connect(function()
             if pages[name].Visible then return end
-            tw(btn, 0.12, {BackgroundColor3 = Color3.fromRGB(24, 24, 34)})
+            tw(btn, 0.12, {BackgroundColor3 = Color3.fromRGB(22, 22, 34)})
         end)
         btn.MouseButton1Click:Connect(function() set_tab(name) end)
     end
 
-    -- ====================================================================
     -- MAIN
-    -- ====================================================================
     local main = pages["Main"]
     cash_label = create_label(main, "cash: ...", 20, Color3.fromRGB(140, 220, 150))
     status_label = create_label(main, "tycoon: searching...", 20, pal.muted)
@@ -1105,9 +1302,7 @@ local function make_gui()
     create_number(main, "Buy Interval", "buy_interval", 1, 100)
     create_number(main, "Presents Interval", "presents_interval", 1, 100)
 
-    -- ====================================================================
     -- PLAYER
-    -- ====================================================================
     local player_page = pages["Player"]
     create_section(player_page, "SPEED")
     create_toggle(player_page, "Walk Speed", "walk_speed_enabled", function(on)
@@ -1132,9 +1327,7 @@ local function make_gui()
     end)
     create_toggle(player_page, "Infinite Jump", "infinite_jump")
 
-    -- ====================================================================
     -- ESP
-    -- ====================================================================
     local esp_page = pages["ESP"]
     create_section(esp_page, "ESP")
     create_toggle(esp_page, "ESP Players", "esp_players", function(on)
@@ -1159,41 +1352,38 @@ local function make_gui()
     end)
 
     create_section(esp_page, "ENVIRONMENT")
-    create_toggle(esp_page, "Fullbright", "fullbright", function(on)
-        set_fullbright(on)
-    end)
-    create_toggle(esp_page, "Low Graphics", "low_graphics", function(on)
-        set_low_graphics(on)
-    end)
+    create_toggle(esp_page, "Fullbright", "fullbright", function(on) set_fullbright(on) end)
+    create_toggle(esp_page, "Low Graphics", "low_graphics", function(on) set_low_graphics(on) end)
 
-    -- ====================================================================
     -- MOVEMENT
-    -- ====================================================================
     local movement = pages["Movement"]
     create_section(movement, "FLIGHT")
-    create_toggle(movement, "Fly  (F)", "fly_enabled", function(on)
+    create_toggle(movement, "Fly", "fly_enabled", function(on)
         if not on then destroy_fly() end
     end)
+    create_toggle(movement, "Fly Keybind (F)", "fly_keybind")
     create_number(movement, "Fly Speed", "fly_speed", 1, 1000)
     create_label(movement, "WASD move  ·  Space up  ·  Ctrl / C down  ·  Shift boost", 24, pal.muted)
 
     create_section(movement, "VEHICLE")
     create_toggle(movement, "Car Speed", "car_speed_enabled", function(on)
-        if not on and car_bv then
-            car_bv:Destroy()
-            car_bv = nil
+        if not on then
+            if car_bv then car_bv:Destroy(); car_bv = nil end
+            restore_car_limits()
+        else
+            apply_car_speed()
         end
     end)
-    create_number(movement, "Car Speed", "car_speed", 1, 1000)
+    create_number(movement, "Car Speed", "car_speed", 1, 2000, function()
+        if config.car_speed_enabled then apply_car_speed() end
+    end)
 
-    -- ====================================================================
     -- TELEPORT
-    -- ====================================================================
     local teleport_page = pages["Teleport"]
     hub.teleport_page = teleport_page
 
     create_button(teleport_page, "To My Tycoon", function()
-        teleport_to_tycoon(get_tycoon())
+        teleport_to_tycoon(get_tycoon(), "my plot")
     end)
     create_button(teleport_page, "To Nearest Player", function()
         local root = get_root()
@@ -1211,7 +1401,7 @@ local function make_gui()
         teleport_to_player(nearest)
     end)
 
-    create_section(teleport_page, "PLAYERS")
+    create_section(teleport_page, "PLAYERS  ·  TP = player  ·  HOME = their plot")
     local players_list = make_list(teleport_page)
 
     create_section(teleport_page, "TYCOONS")
@@ -1230,8 +1420,13 @@ local function make_gui()
             if p ~= player then
                 count = count + 1
                 local has_char = p.Character ~= nil
-                make_list_row(players_list, p.Name .. (has_char and "" or "  (no char)"), {
-                    {text = "TP", callback = function() teleport_to_player(p) end, width = 40, color = pal.blue},
+                local has_plot = get_tycoon_for_player(p) ~= nil
+                local label = p.Name
+                    .. (has_char and "" or "  (no char)")
+                    .. (has_plot and "  🏠" or "")
+                make_list_row(players_list, label, {
+                    {text = "TP", callback = function() teleport_to_player(p) end, width = 34, color = pal.blue},
+                    {text = "HOME", callback = function() teleport_to_player_house(p) end, width = 48, color = pal.green},
                 })
             end
         end
@@ -1248,12 +1443,15 @@ local function make_gui()
         local count = 0
         for _, t in ipairs(get_kit_tycoons()) do
             count = count + 1
+            local owner_p = tycoon_owner_player(t)
             local owner = tycoon_owner_name(t)
-            local is_mine = (t:FindFirstChild("Owner") and t.Owner.Value == player)
+            local is_mine = owner_p == player
             local is_active = (t == active)
-            local label = owner .. "  ·  " .. t.Name .. (is_mine and "  [you]" or "") .. (is_active and "  ★" or "")
+            local label = owner .. "  ·  " .. t.Name
+                .. (is_mine and "  [you]" or "")
+                .. (is_active and "  ★" or "")
             make_list_row(tycoons_list, label, {
-                {text = "TP", callback = function() teleport_to_tycoon(t) end, width = 34, color = pal.blue},
+                {text = "TP", callback = function() teleport_to_tycoon(t, owner .. "'s plot") end, width = 34, color = pal.blue},
                 {text = "USE", callback = function()
                     config.selected_tycoon = t
                     refresh_tycoons()
@@ -1294,9 +1492,7 @@ local function make_gui()
         if hub.teleport_page and hub.teleport_page.Visible then refresh_players() end
     end)
 
-    -- ====================================================================
     -- SERVER
-    -- ====================================================================
     local server_page = pages["Server"]
     server_info_label = create_label(server_page, "players: ?  ·  ping: ?", 44, pal.muted)
     create_button(server_page, "Copy Job ID", copy_job_id)
@@ -1304,9 +1500,7 @@ local function make_gui()
     create_button(server_page, "Server Hop", server_hop)
     create_label(server_page, "Server Hop picks another public server with open slots.", 34, pal.muted)
 
-    -- ====================================================================
     -- MISC
-    -- ====================================================================
     local misc_page = pages["Misc"]
     create_section(misc_page, "AFK")
     create_toggle(misc_page, "Anti-AFK", "anti_afk")
@@ -1317,15 +1511,13 @@ local function make_gui()
     create_label(misc_page, "Bottom-center toasts for actions (tp, hop, copy).", 30, pal.muted)
 
     create_section(misc_page, "KEYBINDS")
-    create_label(misc_page, "RightShift — hide / show hub\nF — toggle fly\nWASD + Space/Ctrl — flight controls", 56, pal.muted)
+    create_label(misc_page, "RightShift — hide / show hub\nF — toggle fly (when keybind enabled)\nWASD + Space/Ctrl — flight controls", 56, pal.muted)
 
-    -- ====================================================================
     -- INFO
-    -- ====================================================================
     local info_page = pages["Info"]
     create_label(info_page, PHANTOM_INFO.name .. "  " .. PHANTOM_INFO.version, 20, pal.text)
-    create_label(info_page, "Developer: " .. PHANTOM_INFO.developer, 18, Color3.fromRGB(200, 200, 210))
-    create_label(info_page, "Discord: " .. PHANTOM_INFO.discord_user, 18, Color3.fromRGB(200, 200, 210))
+    create_label(info_page, "Developer: " .. PHANTOM_INFO.developer, 18, Color3.fromRGB(200, 200, 212))
+    create_label(info_page, "Discord: " .. PHANTOM_INFO.discord_user, 18, Color3.fromRGB(200, 200, 212))
     local invite_btn = create_button(info_page, PHANTOM_INFO.discord_invite .. "  (click to copy)", function()
         copy_text(PHANTOM_INFO.discord_invite)
         notify("discord invite copied")
@@ -1338,8 +1530,9 @@ local function make_gui()
     local divider = Instance.new("Frame")
     divider.Size = UDim2.new(1, -16, 0, 1)
     divider.Position = UDim2.new(0, 8, 1, -36)
-    divider.BackgroundColor3 = Color3.fromRGB(40, 40, 54)
+    divider.BackgroundColor3 = Color3.fromRGB(40, 40, 56)
     divider.BorderSizePixel = 0
+    divider.ZIndex = 4
     divider.Parent = window
 
     local footer = Instance.new("TextLabel")
@@ -1347,14 +1540,14 @@ local function make_gui()
     footer.Position = UDim2.new(0, 8, 1, -32)
     footer.BackgroundTransparency = 1
     footer.Text = PHANTOM_INFO.version .. "  ·  dev: " .. PHANTOM_INFO.developer .. "  ·  " .. PHANTOM_INFO.discord_invite
-    footer.TextColor3 = Color3.fromRGB(110, 110, 130)
+    footer.TextColor3 = Color3.fromRGB(110, 110, 132)
     footer.TextSize = 10
     footer.Font = Enum.Font.Gotham
     footer.TextXAlignment = Enum.TextXAlignment.Left
+    footer.ZIndex = 4
     footer.Parent = window
 
-    -- ICON ------------------------------------------------------------------
-
+    -- ICON
     local icon = Instance.new("TextButton")
     icon.Name = "Icon"
     icon.Size = UDim2.new(0, icon_size, 0, icon_size)
@@ -1376,7 +1569,7 @@ local function make_gui()
     igrad.Rotation = 45
     igrad.Color = ColorSequence.new({
         ColorSequenceKeypoint.new(0, Color3.fromRGB(139, 92, 246)),
-        ColorSequenceKeypoint.new(1, Color3.fromRGB(90, 60, 180)),
+        ColorSequenceKeypoint.new(1, Color3.fromRGB(82, 56, 170)),
     })
     igrad.Parent = icon
 
@@ -1403,7 +1596,6 @@ end
 
 -- background tasks ----------------------------------------------------------
 
--- icon glow pulse
 task.spawn(function()
     while true do
         task.wait(1.2)
@@ -1415,7 +1607,6 @@ task.spawn(function()
     end
 end)
 
--- teleport tab auto-refresh
 task.spawn(function()
     while true do
         task.wait(2.5)
@@ -1425,7 +1616,6 @@ task.spawn(function()
     end
 end)
 
--- live status / cash / server info
 task.spawn(function()
     while true do
         local t = get_tycoon()
@@ -1442,7 +1632,7 @@ task.spawn(function()
             local count = #Players:GetPlayers()
             local ping = nil
             pcall(function()
-                ping = game:GetService("Stats").Network.ServerStatsItem["Data Ping"]:GetValue()
+                ping = Stats.Network.ServerStatsItem["Data Ping"]:GetValue()
             end)
             server_info_label.Text = string.format(
                 "players: %d  ·  ping: %s\njob: %s",
@@ -1455,9 +1645,8 @@ task.spawn(function()
     end
 end)
 
--- NOCLIP + anti-void + survival loop
+-- noclip + anti-void
 RunService.Stepped:Connect(function()
-    -- noclip
     if config.noclip then
         local char = player.Character
         if char then
@@ -1472,7 +1661,6 @@ RunService.Stepped:Connect(function()
         end
     end
 
-    -- anti-void
     if config.anti_void then
         local root = get_root()
         if root then
@@ -1492,7 +1680,6 @@ RunService.Stepped:Connect(function()
     end
 end)
 
--- INFINITE JUMP
 UIS.JumpRequest:Connect(function()
     if config.infinite_jump then
         local hum = get_humanoid()
@@ -1500,11 +1687,8 @@ UIS.JumpRequest:Connect(function()
     end
 end)
 
--- ====================================================================
--- FEATURE LOOPS
--- ====================================================================
+-- feature loops -------------------------------------------------------------
 
--- auto collect
 task.spawn(function()
     while true do
         if config.auto_collect then
@@ -1518,7 +1702,6 @@ task.spawn(function()
     end
 end)
 
--- collect all tycoons
 task.spawn(function()
     while true do
         if config.collect_all_tycoons then
@@ -1531,7 +1714,6 @@ task.spawn(function()
     end
 end)
 
--- auto claim
 task.spawn(function()
     while true do
         if config.auto_claim then
@@ -1548,7 +1730,6 @@ task.spawn(function()
     end
 end)
 
--- auto buy
 task.spawn(function()
     while true do
         if config.auto_buy then
@@ -1596,7 +1777,6 @@ task.spawn(function()
     end
 end)
 
--- auto presents
 task.spawn(function()
     while true do
         if config.auto_presents then
@@ -1623,7 +1803,6 @@ task.spawn(function()
     end
 end)
 
--- ESP refresh
 task.spawn(function()
     while true do
         if config.esp_players then
@@ -1643,7 +1822,6 @@ task.spawn(function()
     end
 end)
 
--- heartbeat: speed, jump power, car
 RunService.Heartbeat:Connect(function()
     if config.walk_speed_enabled then
         local hum = get_humanoid()
@@ -1661,7 +1839,6 @@ RunService.Heartbeat:Connect(function()
     end
 end)
 
--- fly render loop
 RunService.RenderStepped:Connect(function()
     if not config.fly_enabled then return end
     local char = player.Character
@@ -1708,7 +1885,6 @@ RunService.RenderStepped:Connect(function()
     fly_bg.CFrame = cam.CFrame
 end)
 
--- anti-AFK (gated by toggle)
 player.Idled:Connect(function()
     if config.anti_afk then
         VirtualUser:CaptureController()
@@ -1716,12 +1892,11 @@ player.Idled:Connect(function()
     end
 end)
 
--- hotkeys
 UIS.InputBegan:Connect(function(input, gameProcessed)
     if gameProcessed then return end
     if input.KeyCode == Enum.KeyCode.RightShift then
         if hub.window_open then close_window() else open_window() end
-    elseif input.KeyCode == Enum.KeyCode.F then
+    elseif input.KeyCode == Enum.KeyCode.F and config.fly_keybind then
         if UIS:GetFocusedTextBox() == nil then
             config.fly_enabled = not config.fly_enabled
             refresh_toggle("fly_enabled", true)
